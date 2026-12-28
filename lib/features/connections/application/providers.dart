@@ -37,6 +37,7 @@ final connectionManagerProvider = Provider<ConnectionManager>((ref) {
     (id) => ref.read(keysProvider.notifier).byId(id),
     (route, prompts, cancel) => manager.acquireRoute(route, prompts, cancel: cancel),
     onSaveAuthPolicy: (host, policy) => ref.read(hostsProvider.notifier).updateAuthPolicy(host.id, policy),
+    disconnectLogPath: '${ref.read(dataDirProvider)}/logs/ssh-disconnect-debug.log',
   );
   manager = ConnectionManager.routed(
     dialer.dial,

@@ -72,16 +72,50 @@ class _RouteLease {
   }
 }
 
+void _logDisconnect(String? path, String? target, String detail) {
+  if (path == null || path.isEmpty) return;
+  try {
+    final file = File(path);
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(
+      '${DateTime.now().toIso8601String()} | ${target ?? ''} | $detail\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } on Object {
+    // Diagnostic logging must never break transport teardown.
+  }
+}
+
 class _SshTransport implements Transport, StreamingTransport {
-  _SshTransport(this._client, this._releaseRoute)
-    : done = _client.done.catchError(
-        (Object e) => throw TransportLost(switch (e) {
-          SSHSocketError() => TransportEnd.network,
-          SSHDisconnectError() => TransportEnd.closed,
-          _ => TransportEnd.protocol,
-        }),
-      ) {
+  _SshTransport(
+    this._client,
+    this._releaseRoute, {
+    String? target,
+    String? disconnectLogPath,
+    Duration? keepAlive,
+  }) : done = _client.done.catchError((Object e) {
+         _logDisconnect(
+           disconnectLogPath,
+           target,
+           'ERROR | ${e.runtimeType} | $e | keepAlive=${keepAlive?.inSeconds ?? 0}s | isClosed=${_client.isClosed}',
+         );
+         throw TransportLost(switch (e) {
+           SSHSocketError() => TransportEnd.network,
+           SSHDisconnectError() => TransportEnd.closed,
+           _ => TransportEnd.protocol,
+         });
+       }) {
+    _logDisconnect(disconnectLogPath, target, 'CONNECT | keepAlive=${keepAlive?.inSeconds ?? 0}s');
     done.ignore();
+    _client.done.then(
+      (_) => _logDisconnect(
+        disconnectLogPath,
+        target,
+        'CLEAN | keepAlive=${keepAlive?.inSeconds ?? 0}s | isClosed=${_client.isClosed}',
+      ),
+      onError: (Object _) {},
+    ).ignore();
     _client.done.whenComplete(_releaseRoute).ignore();
   }
 
@@ -228,6 +262,7 @@ class SshDialer {
     this._keyById,
     this._jump, {
     this.onSaveAuthPolicy,
+    this.disconnectLogPath,
   });
 
   final Future<TransportLease> Function(List<Host>, ConnectPrompts, CancellationToken) _jump;
@@ -236,6 +271,7 @@ class SshDialer {
   final ConnectionCredentials _secrets;
   final SshKey? Function(String id) _keyById;
   final Future<void> Function(Host host, AuthPolicy policy)? onSaveAuthPolicy;
+  final String? disconnectLogPath;
 
   /// Read at each dial, so a changed setting applies to the next connection.
   final ({Duration timeout, Duration? keepAlive}) Function() _options;
@@ -472,7 +508,13 @@ class SshDialer {
         if (rememberPolicy && !host.transient && !_samePolicy(policy, host.policy)) {
           await onSaveAuthPolicy?.call(host, policy);
         }
-        return _SshTransport(client, routeLease.release);
+        return _SshTransport(
+          client,
+          routeLease.release,
+          target: host.target,
+          disconnectLogPath: disconnectLogPath,
+          keepAlive: options.keepAlive,
+        );
       } on Object catch (e) {
         client.close();
         socket.destroy();
